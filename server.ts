@@ -304,7 +304,7 @@ export async function createApp(): Promise<express.Express> {
         `Connected to MongoDB (${mongoInit.dbName}) with ${mongoInit.collections.length} collections synced.`
       );
     } else {
-      console.log('MONGODB_URI not set; running with persistent local document store.');
+      console.log('JORNAL_MONGODB_URI / MONGODB_URI not set; running with persistent local document store.');
     }
   } catch (err) {
     console.warn(

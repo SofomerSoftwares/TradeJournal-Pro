@@ -133,6 +133,16 @@ function createEmptyDatabaseState(): DatabaseState {
   };
 }
 
+function normalizeMongoUri(raw?: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('mongodb://') || cleaned.startsWith('mongodb+srv://')) {
+    return cleaned;
+  }
+  return null;
+}
+
 class PersistentDocumentStore {
   public state: DatabaseState;
   private mongoConnected = false;
@@ -200,7 +210,9 @@ class PersistentDocumentStore {
     importedFromLocal: Record<string, number>;
     counts: Record<string, number>;
   }> {
-    const uri = process.env.MONGODB_URI?.trim();
+    const uri =
+      normalizeMongoUri(process.env.JORNAL_MONGODB_URI) ||
+      normalizeMongoUri(process.env.MONGODB_URI);
     if (!uri) {
       this.mongoConnected = false;
       return {

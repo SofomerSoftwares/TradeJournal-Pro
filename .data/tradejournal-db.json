@@ -3,7 +3,7 @@
     {
       "_id": "usr_65af8584b925",
       "email": "tesfaye@gmail.com",
-      "passwordHash": "2670b18554e7718cb2165e1260cf6bb14cf1d3ef5666061e98901e2ff54a1eb0",
+      "passwordHash": "scrypt$e92009b44ffd37cc47f6b43dc1fc35d6$5d6f1823b3cbd83f7e7bb7e4f0546f8afb4f9b974a9ac9d8de4cbd7015030c695d80a0d4ab1108077a79864facb58e2fc12ea3e8b01d11370640cda892ec7424",
       "name": "Tesfaye Nigussie",
       "role": "TRADER",
       "timezone": "Africa/Addis_Ababa",
@@ -11,7 +11,7 @@
       "avatarUrl": "",
       "resetToken": null,
       "createdAt": "2026-11-29T08:51:22.425Z",
-      "updatedAt": "2026-11-29T08:51:22.425Z"
+      "updatedAt": "2026-11-29T09:43:53.642Z"
     }
   ],
   "subscriptions": [
@@ -68,6 +68,16 @@
   "importFiles": [],
   "reports": [],
   "auditLogs": [
+    {
+      "_id": "aud_3f5f25e94d37",
+      "userId": "usr_65af8584b925",
+      "userEmail": "tesfaye@gmail.com",
+      "action": "USER_LOGIN",
+      "entityType": "User",
+      "entityId": "usr_65af8584b925",
+      "details": "Signed in via credentials",
+      "createdAt": "2026-11-29T09:43:53.642Z"
+    },
     {
       "_id": "aud_c38696f4c805",
       "userId": "usr_65af8584b925",
