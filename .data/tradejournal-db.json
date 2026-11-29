@@ -1,0 +1,92 @@
+{
+  "users": [
+    {
+      "_id": "usr_65af8584b925",
+      "email": "tesfaye@gmail.com",
+      "passwordHash": "2670b18554e7718cb2165e1260cf6bb14cf1d3ef5666061e98901e2ff54a1eb0",
+      "name": "Tesfaye Nigussie",
+      "role": "TRADER",
+      "timezone": "Africa/Addis_Ababa",
+      "defaultCurrency": "USD",
+      "avatarUrl": "",
+      "resetToken": null,
+      "createdAt": "2026-11-29T08:51:22.425Z",
+      "updatedAt": "2026-11-29T08:51:22.425Z"
+    }
+  ],
+  "subscriptions": [
+    {
+      "_id": "sub_57640109749e",
+      "userId": "usr_65af8584b925",
+      "plan": "PRO",
+      "status": "TRIALING",
+      "importLimitMonthly": 50,
+      "importsUsedThisMonth": 0,
+      "aiCoachEnabled": true,
+      "maxAccounts": 5,
+      "renewsAt": "2026-12-29T08:51:22.425Z",
+      "updatedAt": "2026-11-29T08:51:22.425Z"
+    }
+  ],
+  "tradingAccounts": [
+    {
+      "_id": "acc_427af7fe105b",
+      "userId": "usr_65af8584b925",
+      "accountName": "HFM Live Cent Account",
+      "broker": "HFM /MT5 5",
+      "accountType": "LIVE",
+      "currency": "USD",
+      "initialBalance": 500,
+      "currentBalance": 500,
+      "accountNumberMasked": "•••• 0001",
+      "leverage": "1:1000",
+      "isActive": true,
+      "createdAt": "2026-11-29T08:56:47.399Z",
+      "updatedAt": "2026-11-29T08:56:47.399Z"
+    }
+  ],
+  "strategies": [
+    {
+      "_id": "strat_fcfb82d401af",
+      "userId": "usr_65af8584b925",
+      "name": "Assian Range Sweep",
+      "description": "",
+      "rulesChecklist": [],
+      "preferredInstruments": [],
+      "preferredSessions": [
+        "LONDON",
+        "NEW_YORK"
+      ],
+      "targetRR": 2,
+      "winRateTarget": 55,
+      "createdAt": "2026-11-29T08:55:39.565Z"
+    }
+  ],
+  "trades": [],
+  "journalEntries": [],
+  "importJobs": [],
+  "importFiles": [],
+  "reports": [],
+  "auditLogs": [
+    {
+      "_id": "aud_c38696f4c805",
+      "userId": "usr_65af8584b925",
+      "userEmail": "tesfaye@gmail.com",
+      "action": "ACCOUNT_CREATED",
+      "entityType": "TradingAccount",
+      "entityId": "acc_427af7fe105b",
+      "details": "Created trading account \"HFM Live Cent Account\" (HFM /MT5 5)",
+      "createdAt": "2026-11-29T08:56:47.399Z"
+    },
+    {
+      "_id": "aud_f9e8a0d77bb6",
+      "userId": "usr_65af8584b925",
+      "userEmail": "tesfaye@gmail.com",
+      "action": "USER_REGISTERED",
+      "entityType": "User",
+      "entityId": "usr_65af8584b925",
+      "details": "Registered new trader account (tesfaye@gmail.com)",
+      "createdAt": "2026-11-29T08:51:22.426Z"
+    }
+  ]
+}

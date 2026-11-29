@@ -1,0 +1,6 @@
+{
+  "name": "TradeJournal Pro",
+  "description": "Professional Trading Journal & Performance Analytics Platform with 5-step PDF/Excel/CSV import, 3-stage trading journal, institutional KPIs, and AI Trading Coach.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
