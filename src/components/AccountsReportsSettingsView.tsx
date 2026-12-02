@@ -1,18 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
+  Database,
   Download,
   FileSpreadsheet,
   FileText,
+  KeyRound,
   Plus,
+  RefreshCw,
+  Search,
   Shield,
   Sun,
   Moon,
   Trash2,
+  Users,
   Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { apiRequest, exportReportFile } from '../lib/apiClient';
+import { apiRequest, exportReportFile, setAuthToken } from '../lib/apiClient';
 import {
   AccountType,
   AnalyticsResponse,
@@ -25,6 +30,7 @@ import {
   Trade,
   TradingAccount,
   User,
+  UserRole,
 } from '../types/trading';
 
 // ============================================================================
@@ -624,6 +630,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     subscription?.plan || 'PRO'
   );
   const [adminData, setAdminData] = useState<{
+    hasAdmin?: boolean;
     users: Array<
       User & {
         plan: string;
@@ -636,7 +643,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     totalImportsPlatform: number;
     totalAccountsPlatform: number;
     auditLogs: AuditLog[];
+    databaseStatus?: {
+      engine: 'MongoDB' | 'Local Document Store';
+      connected: boolean;
+      readyStateLabel: 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED' | 'LOCAL_ONLY';
+      pingOk: boolean;
+      latencyMs: number | null;
+      databaseName: string;
+      collectionCount: number;
+      collections: Array<{ name: string; count: number }>;
+      checkedAt: string;
+    };
   } | null>(null);
+  const [refreshingAdmin, setRefreshingAdmin] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
+  const [claimingAdmin, setClaimingAdmin] = useState(false);
+  const [bootstrapKey, setBootstrapKey] = useState('');
+  const [needsBootstrapKey, setNeedsBootstrapKey] = useState(false);
 
   const [selfTestResult, setSelfTestResult] = useState<{
     passed: number;
@@ -644,11 +668,120 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     details: string[];
   } | null>(null);
 
+  const loadAdminOverview = async () => {
+    setRefreshingAdmin(true);
+    try {
+      const res = await apiRequest<NonNullable<typeof adminData>>('/api/admin/overview');
+      setAdminData(res);
+    } catch {
+      // Ignore transient errors on background load
+    } finally {
+      setRefreshingAdmin(false);
+    }
+  };
+
   useEffect(() => {
-    apiRequest<NonNullable<typeof adminData>>('/api/admin/overview')
-      .then((res) => setAdminData(res))
-      .catch(() => {});
-  }, []);
+    void loadAdminOverview();
+  }, [user.role]);
+
+  const handleClaimAdmin = async () => {
+    setClaimingAdmin(true);
+    try {
+      const res = await apiRequest<{
+        token: string;
+        user: User;
+        subscription: Subscription;
+      }>('/api/admin/claim-bootstrap', {
+        method: 'POST',
+        body: JSON.stringify(bootstrapKey ? { bootstrapKey } : {}),
+      });
+      setAuthToken(res.token);
+      onUserUpdated(res.user, res.subscription);
+      setBootstrapKey('');
+      setNeedsBootstrapKey(false);
+      toast.success('Platform Administrator access activated.');
+      await loadAdminOverview();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to claim admin role';
+      if (msg.toLowerCase().includes('bootstrap key')) {
+        setNeedsBootstrapKey(true);
+      }
+      toast.error(msg);
+    } finally {
+      setClaimingAdmin(false);
+    }
+  };
+
+  const handleUpdateUserRole = async (targetUserId: string, nextRole: UserRole) => {
+    setUpdatingUserId(targetUserId);
+    try {
+      const res = await apiRequest<{ user: User; token?: string }>(
+        `/api/admin/users/${targetUserId}/role`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ role: nextRole }),
+        }
+      );
+      if (res.token && res.user._id === user._id && subscription) {
+        setAuthToken(res.token);
+        onUserUpdated(res.user, subscription);
+      }
+      toast.success(`Updated ${res.user.name} role to ${nextRole}`);
+      await loadAdminOverview();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update role');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  };
+
+  const handleToggleUserStatus = async (targetUser: User) => {
+    const nextActive = targetUser.isActive === false;
+    setUpdatingUserId(targetUser._id);
+    try {
+      const res = await apiRequest<{ user: User }>(
+        `/api/admin/users/${targetUser._id}/status`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive: nextActive }),
+        }
+      );
+      toast.success(
+        `${res.user.name} account ${nextActive ? 'activated' : 'suspended'}.`
+      );
+      await loadAdminOverview();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update user status');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  };
+
+  const handleUpdateUserPlan = async (
+    targetUserId: string,
+    nextPlan: 'FREE' | 'PRO' | 'INSTITUTIONAL'
+  ) => {
+    setUpdatingUserId(targetUserId);
+    try {
+      const res = await apiRequest<{ subscription: Subscription }>(
+        `/api/admin/users/${targetUserId}/subscription`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ plan: nextPlan }),
+        }
+      );
+      if (targetUserId === user._id) {
+        setPlan(nextPlan);
+        onUserUpdated(user, res.subscription);
+      }
+      toast.success(`Subscription tier updated to ${nextPlan}`);
+      await loadAdminOverview();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update subscription tier');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  };
 
   const handleRunSelfTest = async () => {
     try {
@@ -766,12 +899,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Admin & Security Audit Dashboard */}
         <div className="lg:col-span-6 p-6 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Shield className="w-4 h-4 text-emerald-400" />
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Admin Console &amp; Security Audit Logs
+                Admin Console &amp; Role Management
               </h3>
+              <span
+                className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase border ${
+                  user.role === 'ADMIN'
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-500 dark:text-amber-400'
+                    : user.role === 'ANALYST'
+                    ? 'border-blue-500/40 bg-blue-500/10 text-blue-500 dark:text-blue-400'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {user.role}
+              </span>
             </div>
             <button
               type="button"
@@ -781,6 +925,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Run Integrity Self-Test
             </button>
           </div>
+
+          {adminData && adminData.hasAdmin === false && user.role !== 'ADMIN' && (
+            <div className="p-4 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs space-y-2.5">
+              <div className="flex items-start gap-2">
+                <KeyRound className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold text-slate-900 dark:text-white">
+                    Initial Administrator Setup Available
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 mt-0.5">
+                    No platform administrator has been assigned yet. Claim the first Admin role to
+                    unlock platform-wide user, subscription, and role management.
+                  </p>
+                </div>
+              </div>
+              {needsBootstrapKey && (
+                <input
+                  type="password"
+                  value={bootstrapKey}
+                  onChange={(e) => setBootstrapKey(e.target.value)}
+                  placeholder="Enter server ADMIN_BOOTSTRAP_KEY"
+                  className="w-full px-3 py-1.5 bg-white dark:bg-slate-950 border border-amber-500/40 rounded text-slate-900 dark:text-white"
+                />
+              )}
+              <button
+                type="button"
+                disabled={claimingAdmin}
+                onClick={() => void handleClaimAdmin()}
+                className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold rounded-md cursor-pointer disabled:opacity-50"
+              >
+                {claimingAdmin ? 'Activating Admin...' : 'Claim Platform Admin Access'}
+              </button>
+            </div>
+          )}
 
           {selfTestResult && (
             <div className="p-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 text-xs space-y-1">
@@ -799,25 +977,119 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {adminData && (
             <>
               <div className="grid grid-cols-3 gap-3 text-xs">
-                <div className="p-3 rounded border border-slate-800 bg-slate-950">
-                  <div className="text-slate-400">Registered Users</div>
-                  <div className="text-lg font-bold font-mono text-white mt-0.5">
+                <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                  <div className="text-slate-500 dark:text-slate-400">Registered Users</div>
+                  <div className="text-lg font-bold font-mono text-slate-900 dark:text-white mt-0.5">
                     {adminData.users.length}
                   </div>
                 </div>
-                <div className="p-3 rounded border border-slate-800 bg-slate-950">
-                  <div className="text-slate-400">Platform Trades</div>
-                  <div className="text-lg font-bold font-mono text-emerald-400 mt-0.5">
+                <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                  <div className="text-slate-500 dark:text-slate-400">Platform Trades</div>
+                  <div className="text-lg font-bold font-mono text-emerald-500 dark:text-emerald-400 mt-0.5">
                     {adminData.totalTradesPlatform}
                   </div>
                 </div>
-                <div className="p-3 rounded border border-slate-800 bg-slate-950">
-                  <div className="text-slate-400">Import Batches</div>
-                  <div className="text-lg font-bold font-mono text-blue-400 mt-0.5">
+                <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                  <div className="text-slate-500 dark:text-slate-400">Import Batches</div>
+                  <div className="text-lg font-bold font-mono text-blue-500 dark:text-blue-400 mt-0.5">
                     {adminData.totalImportsPlatform}
                   </div>
                 </div>
               </div>
+
+              {adminData.databaseStatus && (
+                <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Database
+                        className={`w-4 h-4 ${
+                          adminData.databaseStatus.connected
+                            ? 'text-emerald-400'
+                            : 'text-amber-400'
+                        }`}
+                      />
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        Database Connection Status
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold border ${
+                          adminData.databaseStatus.connected
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500 dark:text-emerald-400'
+                            : 'border-amber-500/40 bg-amber-500/10 text-amber-500 dark:text-amber-400'
+                        }`}
+                      >
+                        {adminData.databaseStatus.readyStateLabel}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={refreshingAdmin}
+                      onClick={() => void loadAdminOverview()}
+                      className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${refreshingAdmin ? 'animate-spin' : ''}`} />
+                      <span>Ping DB</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Engine</div>
+                      <div className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">
+                        {adminData.databaseStatus.engine}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Database</div>
+                      <div className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5 truncate">
+                        {adminData.databaseStatus.databaseName}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Ping / Latency</div>
+                      <div
+                        className={`font-mono font-semibold mt-0.5 ${
+                          adminData.databaseStatus.pingOk
+                            ? 'text-emerald-500 dark:text-emerald-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {adminData.databaseStatus.pingOk
+                          ? `OK · ${adminData.databaseStatus.latencyMs ?? 0} ms`
+                          : 'Unavailable'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Collections</div>
+                      <div className="font-mono font-semibold text-blue-500 dark:text-blue-400 mt-0.5">
+                        {adminData.databaseStatus.collectionCount} Active
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 mb-1.5">
+                      <span>Synced Collections &amp; Scoped Record Counts</span>
+                      <span className="font-mono">
+                        Checked {new Date(adminData.databaseStatus.checkedAt).toLocaleTimeString()}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                      {adminData.databaseStatus.collections.map((col) => (
+                        <div
+                          key={col.name}
+                          className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900 flex items-center justify-between gap-1 font-mono text-[11px]"
+                        >
+                          <span className="text-slate-600 dark:text-slate-300 truncate">{col.name}</span>
+                          <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                            {col.count}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="text-xs font-semibold text-slate-400 pt-2">
                 Recent Security &amp; Data Integrity Audit Trail
@@ -834,7 +1106,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {new Date(log.createdAt).toLocaleString()}
                       </span>
                     </div>
-                    <div className="text-slate-300 mt-0.5">{log.details}</div>
+                    <div className="text-slate-600 dark:text-slate-300 mt-0.5">{log.details}</div>
                   </div>
                 ))}
               </div>
@@ -842,6 +1114,204 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Full-Width Role & Access Control Management Directory */}
+      {adminData && (
+        <div className="p-6 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-blue-400" />
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  User Directory &amp; Role-Based Access Control (RBAC)
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {user.role === 'ADMIN'
+                    ? 'Assign roles (Admin, Analyst, Trader), manage subscription tiers, and control account access.'
+                    : user.role === 'ANALYST'
+                    ? 'Read-only platform roster and compliance overview.'
+                    : 'Viewing your assigned account role and access scope.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Filter by name, email, or role..."
+                className="w-full pl-8 pr-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-white"
+              />
+            </div>
+          </div>
+
+          {/* Role Permission Reference Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="p-3.5 rounded-lg border border-amber-500/30 bg-amber-500/5 space-y-1">
+              <div className="font-mono font-bold text-amber-500 dark:text-amber-400">
+                ADMIN · Platform Administrator
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                Full control over user roles, account suspension, subscription overrides, platform
+                audit logs, and live database diagnostics.
+              </p>
+            </div>
+            <div className="p-3.5 rounded-lg border border-blue-500/30 bg-blue-500/5 space-y-1">
+              <div className="font-mono font-bold text-blue-500 dark:text-blue-400">
+                ANALYST · Risk &amp; Oversight
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                Own trading journal workspace plus read-only visibility into platform users, trade
+                counts, database health, and security audit trails.
+              </p>
+            </div>
+            <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-1">
+              <div className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                TRADER · Standard Account
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                Isolated access to own trading accounts, imports, trade journal, analytics, reports,
+                and AI coach insights.
+              </p>
+            </div>
+          </div>
+
+          {/* User Roster Table */}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  <th className="py-2.5 px-3">User</th>
+                  <th className="py-2.5 px-3">Role</th>
+                  <th className="py-2.5 px-3">Subscription Plan</th>
+                  <th className="py-2.5 px-3 text-right">Accounts</th>
+                  <th className="py-2.5 px-3 text-right">Trades</th>
+                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3 text-right">Access Control</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {adminData.users
+                  .filter((u) => {
+                    const q = userSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      u.name.toLowerCase().includes(q) ||
+                      u.email.toLowerCase().includes(q) ||
+                      u.role.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((u) => {
+                    const isActiveAccount = u.isActive !== false;
+                    const isSelf = u._id === user._id;
+                    const busy = updatingUserId === u._id;
+
+                    return (
+                      <tr
+                        key={u._id}
+                        className="hover:bg-slate-50 dark:hover:bg-slate-950/60 transition-colors"
+                      >
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <span>{u.name}</span>
+                            {isSelf && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-400 font-mono text-[10px]">
+                                You
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono">{u.email}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          {user.role === 'ADMIN' ? (
+                            <select
+                              value={u.role}
+                              disabled={busy}
+                              onChange={(e) =>
+                                void handleUpdateUserRole(u._id, e.target.value as UserRole)
+                              }
+                              className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono text-[11px] text-slate-900 dark:text-white cursor-pointer disabled:opacity-50"
+                            >
+                              <option value="TRADER">TRADER</option>
+                              <option value="ANALYST">ANALYST</option>
+                              <option value="ADMIN">ADMIN</option>
+                            </select>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                              {u.role}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          {user.role === 'ADMIN' ? (
+                            <select
+                              value={u.plan}
+                              disabled={busy}
+                              onChange={(e) =>
+                                void handleUpdateUserPlan(
+                                  u._id,
+                                  e.target.value as 'FREE' | 'PRO' | 'INSTITUTIONAL'
+                                )
+                              }
+                              className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono text-[11px] text-slate-900 dark:text-white cursor-pointer disabled:opacity-50"
+                            >
+                              <option value="FREE">FREE</option>
+                              <option value="PRO">PRO</option>
+                              <option value="INSTITUTIONAL">INSTITUTIONAL</option>
+                            </select>
+                          ) : (
+                            <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                              {u.plan} ({u.subscriptionStatus})
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {u.accountCount}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                          {u.tradeCount}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold border ${
+                              isActiveAccount
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500 dark:text-emerald-400'
+                                : 'border-rose-500/40 bg-rose-500/10 text-rose-500 dark:text-rose-400'
+                            }`}
+                          >
+                            {isActiveAccount ? 'ACTIVE' : 'SUSPENDED'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {user.role === 'ADMIN' && !isSelf ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleToggleUserStatus(u)}
+                              className={`px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
+                                isActiveAccount
+                                  ? 'border-rose-500/40 text-rose-400 hover:bg-rose-500/10'
+                                  : 'border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10'
+                              }`}
+                            >
+                              {isActiveAccount ? 'Suspend' : 'Activate'}
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500 font-mono">
+                              {isSelf ? 'Current Session' : 'Read-Only'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

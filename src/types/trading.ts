@@ -1,4 +1,4 @@
-export type UserRole = 'TRADER' | 'ADMIN';
+export type UserRole = 'TRADER' | 'ANALYST' | 'ADMIN';
 export type AccountType = 'LIVE' | 'DEMO' | 'PROP_FIRM' | 'FUNDED';
 export type AssetClass = 'FOREX' | 'GOLD' | 'CRYPTO' | 'INDICES' | 'STOCKS' | 'COMMODITIES';
 export type TradeType = 'BUY' | 'SELL';
@@ -20,6 +20,7 @@ export interface User {
   email: string;
   name: string;
   role: UserRole;
+  isActive?: boolean;
   timezone: string;
   defaultCurrency: string;
   avatarUrl?: string;

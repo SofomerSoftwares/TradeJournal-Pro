@@ -34,7 +34,9 @@ import type {
   Timeframe,
   Trade,
   TradingAccount,
+  UserRole,
 } from './src/types/trading.ts';
+import type { StoredUser } from './src/server/dbStore.ts';
 import { runFinancialAndImportTests } from './src/tests/financialAndImport.test.ts';
 
 dotenv.config();
@@ -92,7 +94,17 @@ interface AuthenticatedRequest extends Request {
   user?: {
     userId: string;
     email: string;
-    role: string;
+    role: UserRole;
+  };
+}
+
+const VALID_ROLES: UserRole[] = ['TRADER', 'ANALYST', 'ADMIN'];
+
+function sanitizeUser(user: StoredUser) {
+  const { passwordHash: _ph, resetToken: _rt, ...rest } = user;
+  return {
+    ...rest,
+    isActive: user.isActive !== false,
   };
 }
 
@@ -102,12 +114,35 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
     const token = authHeader.slice(7);
     const verified = verifyJwt(token);
     if (verified) {
-      req.user = verified;
+      const liveUser = dbStore.state.users.find((u) => u._id === verified.userId);
+      if (!liveUser) {
+        res.status(401).json({ error: 'Unauthorized. User account not found.' });
+        return;
+      }
+      if (liveUser.isActive === false) {
+        res.status(403).json({ error: 'Account suspended. Contact an administrator.' });
+        return;
+      }
+      req.user = {
+        userId: liveUser._id,
+        email: liveUser.email,
+        role: liveUser.role,
+      };
       next();
       return;
     }
   }
   res.status(401).json({ error: 'Unauthorized. Please log in.' });
+}
+
+function requireRole(allowedRoles: UserRole[]) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      res.status(403).json({ error: 'Forbidden. Administrator privileges required.' });
+      return;
+    }
+    next();
+  };
 }
 
 // Rate limiter middleware per IP
@@ -390,12 +425,13 @@ export async function createApp(): Promise<express.Express> {
 
     const now = new Date().toISOString();
     const userId = generateId('usr');
-    const newUser = {
+    const newUser: StoredUser = {
       _id: userId,
       email: cleanEmail,
       passwordHash: hashPassword(password),
       name: name.trim(),
-      role: 'TRADER' as const,
+      role: 'TRADER',
+      isActive: true,
       timezone: typeof timezone === 'string' && timezone ? timezone : 'America/New_York',
       defaultCurrency:
         typeof defaultCurrency === 'string' && defaultCurrency
@@ -432,8 +468,7 @@ export async function createApp(): Promise<express.Express> {
     dbStore.saveToDisk();
 
     const token = signJwt({ userId, email: cleanEmail, role: newUser.role });
-    const { passwordHash: _ph, ...safeUser } = newUser;
-    res.json({ token, user: safeUser });
+    res.json({ token, user: sanitizeUser(newUser) });
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
@@ -446,6 +481,10 @@ export async function createApp(): Promise<express.Express> {
     const user = dbStore.state.users.find((u) => u.email === cleanEmail);
     if (!user || !verifyPassword(password, user.passwordHash)) {
       res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+    if (user.isActive === false) {
+      res.status(403).json({ error: 'Account suspended. Contact an administrator.' });
       return;
     }
 
@@ -466,8 +505,7 @@ export async function createApp(): Promise<express.Express> {
     dbStore.saveToDisk();
 
     const token = signJwt({ userId: user._id, email: user.email, role: user.role });
-    const { passwordHash: _ph, ...safeUser } = user;
-    res.json({ token, user: safeUser });
+    res.json({ token, user: sanitizeUser(user) });
   });
 
   app.post('/api/auth/reset-password', (req: Request, res: Response) => {
@@ -508,8 +546,7 @@ export async function createApp(): Promise<express.Express> {
       return;
     }
     const subscription = dbStore.state.subscriptions.find((s) => s.userId === user._id);
-    const { passwordHash: _ph, ...safeUser } = user;
-    res.json({ user: safeUser, subscription });
+    res.json({ user: sanitizeUser(user), subscription });
   });
 
   app.put('/api/users/profile', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -542,8 +579,7 @@ export async function createApp(): Promise<express.Express> {
     });
     dbStore.saveToDisk();
 
-    const { passwordHash: _ph, ...safeUser } = user;
-    res.json({ user: safeUser, subscription: sub });
+    res.json({ user: sanitizeUser(user), subscription: sub });
   });
 
   // ============================================================================
@@ -1894,13 +1930,15 @@ STRICT INSTRUCTIONS:
     res.json({ report: newReport, analytics, trades });
   });
 
-  app.get('/api/admin/overview', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    const isAdmin = req.user!.role === 'ADMIN';
-    const visibleUsers = isAdmin
+  app.get('/api/admin/overview', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const hasAdmin = dbStore.state.users.some((u) => u.role === 'ADMIN');
+    const canViewPlatform = req.user!.role === 'ADMIN' || req.user!.role === 'ANALYST';
+    const visibleUsers = canViewPlatform
       ? dbStore.state.users
       : dbStore.state.users.filter((u) => u._id === req.user!.userId);
 
-    const users = visibleUsers.map(({ passwordHash: _ph, resetToken: _rt, ...u }) => {
+    const users = visibleUsers.map((rawUser) => {
+      const u = sanitizeUser(rawUser);
       const sub = dbStore.state.subscriptions.find((s) => s.userId === u._id);
       const tradeCount = dbStore.state.trades.filter((t) => t.userId === u._id).length;
       const accountCount = dbStore.state.tradingAccounts.filter((a) => a.userId === u._id).length;
@@ -1913,27 +1951,253 @@ STRICT INSTRUCTIONS:
       };
     });
 
-    const visibleTrades = isAdmin
+    const visibleTrades = canViewPlatform
       ? dbStore.state.trades
       : dbStore.state.trades.filter((t) => t.userId === req.user!.userId);
-    const visibleImports = isAdmin
+    const visibleImports = canViewPlatform
       ? dbStore.state.importJobs
       : dbStore.state.importJobs.filter((j) => j.userId === req.user!.userId);
-    const visibleAccounts = isAdmin
+    const visibleAccounts = canViewPlatform
       ? dbStore.state.tradingAccounts
       : dbStore.state.tradingAccounts.filter((a) => a.userId === req.user!.userId);
-    const visibleAuditLogs = isAdmin
+    const visibleAuditLogs = canViewPlatform
       ? dbStore.state.auditLogs.slice(0, 50)
       : dbStore.state.auditLogs.filter((l) => l.userId === req.user!.userId).slice(0, 50);
 
+    const databaseStatus = await dbStore.getDatabaseStatus(
+      canViewPlatform ? undefined : req.user!.userId
+    );
+
     res.json({
+      hasAdmin,
       users,
       totalTradesPlatform: visibleTrades.length,
       totalImportsPlatform: visibleImports.length,
       totalAccountsPlatform: visibleAccounts.length,
       auditLogs: visibleAuditLogs,
+      databaseStatus,
     });
   });
+
+  app.post('/api/admin/claim-bootstrap', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    if (dbStore.state.users.some((u) => u.role === 'ADMIN')) {
+      res.status(409).json({
+        error: 'A platform administrator already exists. Ask an existing Admin to update roles.',
+      });
+      return;
+    }
+
+    const configuredKey = process.env.ADMIN_BOOTSTRAP_KEY?.trim();
+    if (configuredKey) {
+      const suppliedKey =
+        typeof req.body?.bootstrapKey === 'string' ? req.body.bootstrapKey.trim() : '';
+      const a = Buffer.from(configuredKey, 'utf-8');
+      const b = Buffer.from(suppliedKey, 'utf-8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(403).json({ error: 'Invalid administrator bootstrap key.' });
+        return;
+      }
+    }
+
+    const currentUser = dbStore.state.users.find((u) => u._id === req.user!.userId);
+    if (!currentUser) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    currentUser.role = 'ADMIN';
+    currentUser.updatedAt = new Date().toISOString();
+
+    dbStore.logAudit({
+      userId: currentUser._id,
+      userEmail: currentUser.email,
+      action: 'ADMIN_BOOTSTRAP_CLAIMED',
+      entityType: 'User',
+      entityId: currentUser._id,
+      details: `Claimed initial platform ADMIN role (${currentUser.email})`,
+    });
+    dbStore.saveToDisk();
+
+    const token = signJwt({
+      userId: currentUser._id,
+      email: currentUser.email,
+      role: currentUser.role,
+    });
+    const subscription = dbStore.state.subscriptions.find((s) => s.userId === currentUser._id);
+    res.json({ token, user: sanitizeUser(currentUser), subscription });
+  });
+
+  app.patch(
+    '/api/admin/users/:id/role',
+    requireAuth,
+    requireRole(['ADMIN']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const targetId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const nextRole = req.body?.role;
+      if (typeof nextRole !== 'string' || !VALID_ROLES.includes(nextRole as UserRole)) {
+        res.status(400).json({ error: 'Valid role (TRADER, ANALYST, or ADMIN) is required.' });
+        return;
+      }
+
+      const targetUser = dbStore.state.users.find((u) => u._id === targetId);
+      if (!targetUser) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+
+      const prevRole = targetUser.role;
+      if (prevRole === 'ADMIN' && nextRole !== 'ADMIN') {
+        const remainingActiveAdmins = dbStore.state.users.filter(
+          (u) => u._id !== targetUser._id && u.role === 'ADMIN' && u.isActive !== false
+        );
+        if (remainingActiveAdmins.length === 0) {
+          res.status(400).json({
+            error: 'Cannot demote the last remaining active administrator.',
+          });
+          return;
+        }
+      }
+
+      targetUser.role = nextRole as UserRole;
+      targetUser.updatedAt = new Date().toISOString();
+
+      dbStore.logAudit({
+        userId: req.user!.userId,
+        userEmail: req.user!.email,
+        action: 'USER_ROLE_UPDATED',
+        entityType: 'User',
+        entityId: targetUser._id,
+        details: `Updated ${targetUser.email} role from ${prevRole} to ${nextRole}`,
+      });
+      dbStore.saveToDisk();
+
+      const freshToken =
+        targetUser._id === req.user!.userId
+          ? signJwt({ userId: targetUser._id, email: targetUser.email, role: targetUser.role })
+          : undefined;
+
+      res.json({ user: sanitizeUser(targetUser), token: freshToken });
+    }
+  );
+
+  app.patch(
+    '/api/admin/users/:id/status',
+    requireAuth,
+    requireRole(['ADMIN']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const targetId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const { isActive } = req.body || {};
+      if (typeof isActive !== 'boolean') {
+        res.status(400).json({ error: 'Boolean isActive status is required.' });
+        return;
+      }
+
+      const targetUser = dbStore.state.users.find((u) => u._id === targetId);
+      if (!targetUser) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+
+      if (!isActive && targetUser._id === req.user!.userId) {
+        res.status(400).json({ error: 'You cannot suspend your own administrator account.' });
+        return;
+      }
+
+      if (!isActive && targetUser.role === 'ADMIN') {
+        const remainingActiveAdmins = dbStore.state.users.filter(
+          (u) => u._id !== targetUser._id && u.role === 'ADMIN' && u.isActive !== false
+        );
+        if (remainingActiveAdmins.length === 0) {
+          res.status(400).json({
+            error: 'Cannot suspend the last remaining active administrator.',
+          });
+          return;
+        }
+      }
+
+      targetUser.isActive = isActive;
+      targetUser.updatedAt = new Date().toISOString();
+
+      dbStore.logAudit({
+        userId: req.user!.userId,
+        userEmail: req.user!.email,
+        action: 'USER_STATUS_UPDATED',
+        entityType: 'User',
+        entityId: targetUser._id,
+        details: `${isActive ? 'Activated' : 'Suspended'} account for ${targetUser.email}`,
+      });
+      dbStore.saveToDisk();
+
+      res.json({ user: sanitizeUser(targetUser) });
+    }
+  );
+
+  app.patch(
+    '/api/admin/users/:id/subscription',
+    requireAuth,
+    requireRole(['ADMIN']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const targetId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const { plan, status } = req.body || {};
+      const validPlans = ['FREE', 'PRO', 'INSTITUTIONAL'];
+      const validStatuses = ['ACTIVE', 'TRIALING', 'PAST_DUE', 'CANCELED'];
+
+      if (plan !== undefined && (typeof plan !== 'string' || !validPlans.includes(plan))) {
+        res.status(400).json({ error: 'Invalid subscription plan.' });
+        return;
+      }
+      if (status !== undefined && (typeof status !== 'string' || !validStatuses.includes(status))) {
+        res.status(400).json({ error: 'Invalid subscription status.' });
+        return;
+      }
+
+      const targetUser = dbStore.state.users.find((u) => u._id === targetId);
+      if (!targetUser) {
+        res.status(404).json({ error: 'User not found.' });
+        return;
+      }
+
+      let sub = dbStore.state.subscriptions.find((s) => s.userId === targetUser._id);
+      const now = new Date().toISOString();
+      if (!sub) {
+        sub = {
+          _id: generateId('sub'),
+          userId: targetUser._id,
+          plan: 'PRO',
+          status: 'ACTIVE',
+          importLimitMonthly: 100,
+          importsUsedThisMonth: 0,
+          aiCoachEnabled: true,
+          maxAccounts: 10,
+          renewsAt: new Date(Date.now() + 30 * 86400_000).toISOString(),
+          updatedAt: now,
+        };
+        dbStore.state.subscriptions.push(sub);
+      }
+
+      if (plan && validPlans.includes(plan)) {
+        sub.plan = plan as 'FREE' | 'PRO' | 'INSTITUTIONAL';
+        sub.importLimitMonthly = plan === 'INSTITUTIONAL' ? 9999 : plan === 'PRO' ? 100 : 10;
+        sub.maxAccounts = plan === 'INSTITUTIONAL' ? 50 : plan === 'PRO' ? 10 : 2;
+      }
+      if (status && validStatuses.includes(status)) {
+        sub.status = status as 'ACTIVE' | 'TRIALING' | 'PAST_DUE' | 'CANCELED';
+      }
+      sub.updatedAt = now;
+
+      dbStore.logAudit({
+        userId: req.user!.userId,
+        userEmail: req.user!.email,
+        action: 'SUBSCRIPTION_ADMIN_UPDATED',
+        entityType: 'Subscription',
+        entityId: sub._id,
+        details: `Updated ${targetUser.email} subscription to ${sub.plan} (${sub.status})`,
+      });
+      dbStore.saveToDisk();
+
+      res.json({ subscription: sub });
+    }
+  );
 
   return app;
 }

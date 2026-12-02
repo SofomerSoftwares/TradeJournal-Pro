@@ -263,10 +263,23 @@ export default function App() {
 
         {/* User Footer */}
         <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="truncate">
-              <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                {user.name}
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  {user.name}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-semibold uppercase shrink-0 border ${
+                    user.role === 'ADMIN'
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-500 dark:text-amber-400'
+                      : user.role === 'ANALYST'
+                      ? 'border-blue-500/40 bg-blue-500/10 text-blue-500 dark:text-blue-400'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {user.role}
+                </span>
               </div>
               <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
             </div>
@@ -438,7 +451,7 @@ export default function App() {
               onToggleDarkMode={() => setDarkMode((d) => !d)}
               onUserUpdated={(u, s) => {
                 setUser(u);
-                setSubscription(s);
+                if (s) setSubscription(s);
               }}
             />
           )}

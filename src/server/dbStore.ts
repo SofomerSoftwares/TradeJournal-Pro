@@ -373,6 +373,107 @@ class PersistentDocumentStore {
     await this.mongoSyncQueue;
   }
 
+  public async getDatabaseStatus(scopeUserId?: string): Promise<{
+    engine: 'MongoDB' | 'Local Document Store';
+    connected: boolean;
+    readyStateLabel: 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED' | 'LOCAL_ONLY';
+    pingOk: boolean;
+    latencyMs: number | null;
+    databaseName: string;
+    collectionCount: number;
+    collections: Array<{ name: string; count: number }>;
+    checkedAt: string;
+  }> {
+    const checkedAt = new Date().toISOString();
+    const readyState = mongoose.connection.readyState;
+    const readyStateMap: Record<number, 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED'> = {
+      0: 'DISCONNECTED',
+      1: 'CONNECTED',
+      2: 'CONNECTING',
+      3: 'DISCONNECTED',
+    };
+
+    if (this.isMongoConnected() && mongoose.connection.db) {
+      let pingOk = false;
+      let latencyMs: number | null = null;
+      try {
+        const t0 = Date.now();
+        const pingRes = await mongoose.connection.db.admin().ping();
+        latencyMs = Date.now() - t0;
+        pingOk = Boolean(pingRes && pingRes.ok === 1);
+      } catch {
+        pingOk = false;
+      }
+
+      const collections = await Promise.all(
+        COLLECTION_MAPPINGS.map(async (mapping) => {
+          const filter = scopeUserId
+            ? mapping.key === 'users'
+              ? { _id: scopeUserId }
+              : { userId: scopeUserId }
+            : {};
+          try {
+            const count = await mapping.model.countDocuments(filter);
+            return { name: mapping.collectionName, count };
+          } catch {
+            const fallbackDocs = (this.state[mapping.key] || []) as unknown as Array<
+              Record<string, unknown>
+            >;
+            const count = scopeUserId
+              ? fallbackDocs.filter((d) =>
+                  mapping.key === 'users'
+                    ? String(d._id) === scopeUserId
+                    : String(d.userId) === scopeUserId
+                ).length
+              : fallbackDocs.length;
+            return { name: mapping.collectionName, count };
+          }
+        })
+      );
+
+      return {
+        engine: 'MongoDB',
+        connected: pingOk && readyState === 1,
+        readyStateLabel: pingOk ? readyStateMap[readyState] || 'CONNECTED' : 'DISCONNECTED',
+        pingOk,
+        latencyMs,
+        databaseName: mongoose.connection.name || 'test',
+        collectionCount: collections.length,
+        collections,
+        checkedAt,
+      };
+    }
+
+    const collections = COLLECTION_MAPPINGS.map((mapping) => {
+      const docs = (this.state[mapping.key] || []) as unknown as Array<Record<string, unknown>>;
+      const count = scopeUserId
+        ? docs.filter((d) =>
+            mapping.key === 'users'
+              ? String(d._id) === scopeUserId
+              : String(d.userId) === scopeUserId
+          ).length
+        : docs.length;
+      return { name: mapping.collectionName, count };
+    });
+
+    const hasMongoEnv = Boolean(
+      normalizeMongoUri(process.env.JORNAL_MONGODB_URI) ||
+        normalizeMongoUri(process.env.MONGODB_URI)
+    );
+
+    return {
+      engine: 'Local Document Store',
+      connected: false,
+      readyStateLabel: hasMongoEnv ? 'DISCONNECTED' : 'LOCAL_ONLY',
+      pingOk: false,
+      latencyMs: null,
+      databaseName: 'tradejournal-db.json',
+      collectionCount: collections.length,
+      collections,
+      checkedAt,
+    };
+  }
+
   public recalculateAccountBalance(userId: string, accountId: string): void {
     const account = this.state.tradingAccounts.find(
       (a) => a._id === accountId && a.userId === userId
